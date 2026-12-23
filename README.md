@@ -5,15 +5,16 @@
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![OpenCLIP](https://img.shields.io/badge/built%20on-OpenCLIP%20v3.3.0-8a2be2.svg)](https://github.com/mlfoundations/open_clip)
 
-**EndoCLIP** is a contrastive vision–language framework for **gastrointestinal endoscopy**.
-It adapts open-vocabulary image–text pretraining to endoscopic video frames and their
-paired clinical reports, so that a single model can be used for zero-shot lesion
-recognition, frame–report retrieval, and transferable endoscopic representation learning.
+**EndoCLIP** is a vision–language model for colonoscopy. It learns to match
+colonoscopy frames to individual findings in clinical reports.
 
-This repository contains the **full training and evaluation codebase** (vendored from
-[OpenCLIP](https://github.com/mlfoundations/open_clip) v3.3.0, see
-[Acknowledgements](#acknowledgements)) together with the release information for the
-**EndoReport100** dataset.
+**EndoReport100 was used only for evaluation.** We did not use any of
+its 100 cases for EndoCLIP pretraining or fine-tuning.
+
+This repository provides the [OpenCLIP](https://github.com/mlfoundations/open_clip)
+v3.3.0 code and examples for working with your own image–text pairs. The
+[paper](https://arxiv.org/abs/2607.28466) describes how we constructed the
+pretraining corpus and evaluated EndoCLIP.
 
 ---
 
@@ -22,7 +23,9 @@ This repository contains the **full training and evaluation codebase** (vendored
 - [Features](#features)
 - [Repository Layout](#repository-layout)
 - [Installation](#installation)
-- [Data: EndoReport100](#data-endoreport100)
+- [Data](#data)
+  - [Pretraining corpus](#pretraining-corpus)
+  - [EndoReport100 evaluation benchmark](#endoreport100-evaluation-benchmark)
 - [Usage](#usage)
   - [Loading a model](#loading-a-model)
   - [Training](#training)
@@ -41,8 +44,8 @@ This repository contains the **full training and evaluation codebase** (vendored
   configurable through JSON model configs in [`src/open_clip/model_configs/`](src/open_clip/model_configs).
 - **Distributed training** with PyTorch DDP / FSDP, mixed precision (`amp`, `amp_bf16`),
   gradient checkpointing, and gradient accumulation.
-- **Webdataset and CSV pipelines**, so both sharded video-frame archives and simple
-  `image_path,caption` tables can be used without code changes.
+- **WebDataset and CSV pipelines**, so both sharded video-frame archives and simple
+  `filepath,caption` tables can be used without code changes.
 - **Zero-shot classification and retrieval evaluation** built into the training loop.
 
 ---
@@ -90,7 +93,7 @@ pip install -e .
 pip install -r requirements-training.txt
 ```
 
-Verify the installation:
+Verify the installation with the following command.
 
 ```bash
 python -c "import open_clip; print(open_clip.__version__)"
@@ -98,32 +101,27 @@ python -c "import open_clip; print(open_clip.__version__)"
 
 ---
 
-## Data: EndoReport100
+## Data
 
-If EndoCLIP or EndoReport100 is useful for your research, please cite our paper: [A report-grounded vision-language foundation model for colonoscopy from 280,000 routine reports](https://arxiv.org/abs/2607.28466).
+### Pretraining corpus
 
-The de-identified **EndoReport100** release contains **100 cases** and **7,003 frames**,
-together with frame-level annotations and instance metadata.
+We used 280,476 routine colonoscopy reports and their corresponding frames to
+construct **125,756 lesion-level image–text pairs** for contrastive pretraining.
+Each pair links one frame to a sentence describing the lesion. Access to the
+clinical corpus requires institutional approval. See the paper’s
+[data availability statement](https://arxiv.org/html/2607.28466v1#S5).
 
-> **Download:** [https://doi.org/10.6084/m9.figshare.33085637](https://doi.org/10.6084/m9.figshare.33085637)
+### EndoReport100 evaluation benchmark
 
-Access is restricted and subject to approval by the dataset owners. All frames and reports
-are de-identified; any attempt at re-identification is prohibited.
+[EndoReport100 on Figshare](https://doi.org/10.6084/m9.figshare.33085637)
+contains **100 multi-lesion cases**, **217 lesions** and **7,002 frame-level
+annotations**. Clinicians linked each lesion to a representative frame and a
+finding sentence. We used this independent benchmark to evaluate lesion-level
+image–text retrieval and frame-level polyp detection.
 
-### Expected format
-
-The training scripts consume either a CSV table or webdataset shards.
-
-**CSV** — one row per frame:
-
-```csv
-filepath,caption
-frames/case001/000123.jpg,"Sessile polyp in the sigmoid colon, approximately 8 mm."
-frames/case001/000124.jpg,"Normal mucosa with clear vascular pattern."
-```
-
-**Webdataset** — `.tar` shards where each sample pairs an image (`.jpg`) with its text (`.txt`)
-under a shared key.
+See [Section 2.2 of the paper](https://arxiv.org/html/2607.28466v1#S2.SS2) for
+the retrieval protocol. Please respect the privacy of patients and do not
+attempt to re-identify individuals in the de-identified data.
 
 ---
 
@@ -131,41 +129,56 @@ under a shared key.
 
 ### Loading a model
 
+This example uses the final EndoCLIP architecture (`ViT-L-14`). Supply a
+compatible checkpoint and an image of your choice.
+
 ```python
 import torch
 from PIL import Image
 import open_clip
 
 model, _, preprocess = open_clip.create_model_and_transforms(
-    "ViT-B-16", pretrained="/path/to/endoclip_checkpoint.pt"
+    "ViT-L-14", pretrained="/path/to/endoclip_checkpoint.pt"
 )
 model.eval()
-tokenizer = open_clip.get_tokenizer("ViT-B-16")
+tokenizer = open_clip.get_tokenizer("ViT-L-14")
 
-image = preprocess(Image.open("frames/case001/000123.jpg")).unsqueeze(0)
-text = tokenizer(["a colonoscopy frame of a polyp",
-                  "a colonoscopy frame of normal mucosa"])
+image = preprocess(Image.open("/path/to/frame.jpg")).unsqueeze(0)
+prompts = ["a colonoscopy frame of a polyp", "a colonoscopy frame of normal mucosa"]
+text = tokenizer(prompts)
 
-with torch.no_grad(), torch.autocast("cuda"):
-    image_features = model.encode_image(image)
-    text_features = model.encode_text(text)
-    image_features /= image_features.norm(dim=-1, keepdim=True)
-    text_features /= text_features.norm(dim=-1, keepdim=True)
-    probs = (100.0 * image_features @ text_features.T).softmax(dim=-1)
+with torch.inference_mode():
+    logits, _ = model.get_logits(image, text)
+    scores = logits.softmax(dim=-1)[0]
 
-print("label probs:", probs)
+print(dict(zip(prompts, scores.tolist())))
 ```
 
 ### Training
 
-Single node, 4 GPUs, CSV input:
+These examples use four GPUs on one node to train OpenCLIP on **your own
+image–text pairs**. Replace the paths and choose a model and hyperparameters
+for your data. The paper describes our three-stage pretraining procedure in
+[Section 4.4.2](https://arxiv.org/html/2607.28466v1#S4.SS4.SSS2).
+
+#### CSV
+
+Create separate training and validation files with one image–text pair per row.
+Use absolute image paths or paths relative to the working directory.
+
+```csv
+filepath,caption
+images/001.jpg,"Sessile polyp in the sigmoid colon, approximately 8 mm."
+images/002.jpg,"Normal mucosa with clear vascular pattern."
+```
 
 ```bash
 torchrun --nproc_per_node 4 -m open_clip_train.main \
     --model ViT-B-16 \
     --pretrained openai \
-    --train-data /path/to/endoreport100/train.csv \
-    --val-data /path/to/endoreport100/val.csv \
+    --train-data /path/to/your_data/train.csv \
+    --val-data /path/to/your_data/val.csv \
+    --csv-separator ',' \
     --csv-img-key filepath \
     --csv-caption-key caption \
     --dataset-type csv \
@@ -177,20 +190,23 @@ torchrun --nproc_per_node 4 -m open_clip_train.main \
     --workers 8 \
     --precision amp \
     --logs ./logs \
-    --name endoclip-vitb16 \
-    --report-to tensorboard
+    --name example-vitb16-csv
 ```
 
-Webdataset shards:
+#### WebDataset
+
+Store image and caption files with the same key (for example, `001.jpg` and
+`001.txt`) in each `.tar` shard. Adjust the shard range and set
+`TRAIN_NUM_SAMPLES` to the total number of pairs in your training shards.
 
 ```bash
 torchrun --nproc_per_node 4 -m open_clip_train.main \
     --model ViT-B-16 \
     --dataset-type webdataset \
-    --train-data "/path/to/endoreport100/shards/train-{000000..000031}.tar" \
-    --train-num-samples 7003 \
+    --train-data "/path/to/your_data/shards/train-{000000..000031}.tar" \
+    --train-num-samples "$TRAIN_NUM_SAMPLES" \
     --batch-size 128 --epochs 30 --precision amp \
-    --logs ./logs --name endoclip-vitb16-wds
+    --logs ./logs --name example-vitb16-wds
 ```
 
 All available flags are documented in
@@ -198,11 +214,15 @@ All available flags are documented in
 
 ### Zero-shot evaluation
 
+This optional OpenCLIP example evaluates ImageNet classification. The
+`--imagenet-val` flag expects the ImageNet validation directory. OpenCLIP uses
+ImageNet class names and prompts for this evaluation.
+
 ```bash
 python -m open_clip_train.main \
     --model ViT-B-16 \
-    --resume ./logs/endoclip-vitb16/checkpoints/epoch_30.pt \
-    --imagenet-val /path/to/endoreport100/zeroshot_val \
+    --resume ./logs/example-vitb16-csv/checkpoints/epoch_30.pt \
+    --imagenet-val /path/to/imagenet/val \
     --batch-size 128 \
     --precision amp
 ```
@@ -215,8 +235,7 @@ OpenCLIP-format checkpoints directly.
 
 ## Upstream OpenCLIP Documentation
 
-Because this repository vendors the OpenCLIP source tree, the upstream documentation
-applies verbatim:
+The following documents cover the upstream OpenCLIP implementation.
 
 | Topic | Document |
 | --- | --- |
@@ -232,12 +251,11 @@ applies verbatim:
 
 ## Citation
 
-If EndoCLIP or EndoReport100 is useful for your research, please cite our paper: [A report-grounded vision-language foundation model for colonoscopy from 280,000 routine reports](https://arxiv.org/abs/2607.28466).
-
-
+If you use EndoCLIP or EndoReport100, please cite our paper,
+[A report-grounded vision-language foundation model for colonoscopy from 280,000 routine reports](https://arxiv.org/abs/2607.28466).
 
 Please **also** cite OpenCLIP, whose implementation this work is built on. The upstream
-citation metadata is preserved in [`CITATION_openclip.cff`](CITATION_openclip.cff):
+citation metadata is preserved in [`CITATION_openclip.cff`](CITATION_openclip.cff).
 
 ```bibtex
 @software{ilharco_gabriel_2021_5143773,
@@ -262,7 +280,6 @@ citation metadata is preserved in [`CITATION_openclip.cff`](CITATION_openclip.cf
 The code in this repository is distributed under the **MIT license** inherited from
 OpenCLIP — see [`LICENSE`](LICENSE). The original copyright notice of the OpenCLIP authors
 is retained unmodified.
-
 
 ---
 
