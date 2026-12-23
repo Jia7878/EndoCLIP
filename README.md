@@ -129,6 +129,9 @@ attempt to re-identify individuals in the de-identified data.
 
 ### Loading a model
 
+We will publicly release the **pretrained EndoCLIP weights** once our paper
+is accepted for publication.
+
 This example uses the final EndoCLIP architecture (`ViT-L-14`). Supply a
 compatible checkpoint and an image of your choice.
 
